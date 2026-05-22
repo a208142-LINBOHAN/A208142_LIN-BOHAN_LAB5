@@ -25,6 +25,19 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 
+// ====================== 【Lab5 新增】Room 依赖导入 ======================
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import kotlinx.coroutines.flow.Flow
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.launch
+
 // ====================== Lab3 Material3 Theme 开始 ======================
 private val LightColorScheme = lightColorScheme(
     primary = Color(0xFF1976D2),
@@ -48,17 +61,100 @@ fun Sdg4Theme(content: @Composable () -> Unit) {
 }
 // ====================== Lab3 Material3 Theme 结束 ======================
 
-// ====================== 【新增】Data Class ======================
+// ====================== 原有 Data Class 不动 ======================
 data class StudyInfo(
     val task: String = "",
     val time: String = ""
 )
 
-// ====================== 【新增】ViewModel ======================
+// ====================== 【Lab5 新增 1】数据库实体类 ======================
+// 对应数据库中的表，存储学习记录
+@Entity(tableName = "study_records")
+data class StudyRecord(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0, // 自增主键
+    val task: String,
+    val studyTime: String
+)
+
+// ====================== 【Lab5 新增 2】数据访问接口 ======================
+// 定义数据库操作方法
+@Dao
+interface StudyRecordDao {
+    // 插入一条学习记录
+    @Insert
+    suspend fun insertRecord(record: StudyRecord)
+
+    // 查询所有记录，按时间倒序
+    @Query("SELECT * FROM study_records ORDER BY id DESC")
+    fun getAllRecords(): Flow<List<StudyRecord>>
+}
+
+// ====================== 【Lab5 新增 3】Room 数据库类 ======================
+// 数据库单例，全局唯一
+@Database(entities = [StudyRecord::class], version = 1, exportSchema = false)
+abstract class StudyDatabase : RoomDatabase() {
+    abstract fun studyRecordDao(): StudyRecordDao
+
+    companion object {
+        @Volatile
+        private var INSTANCE: StudyDatabase? = null
+
+        fun getInstance(context: android.content.Context): StudyDatabase {
+            return INSTANCE ?: synchronized(this) {
+                val instance = Room.databaseBuilder(
+                    context.applicationContext,
+                    StudyDatabase::class.java,
+                    "study_database"
+                ).build()
+                INSTANCE = instance
+                instance
+            }
+        }
+    }
+}
+
+// ====================== 【Lab5 新增 4】数据仓库 ======================
+// 连接ViewModel和DAO，统一管理数据
+class StudyRepository(private val studyRecordDao: StudyRecordDao) {
+    val allRecords: Flow<List<StudyRecord>> = studyRecordDao.getAllRecords()
+
+    suspend fun insertRecord(record: StudyRecord) {
+        studyRecordDao.insertRecord(record)
+    }
+}
+
+// ====================== 【Lab5 增强】ViewModel 原有代码不动，只新增 ======================
 class StudyViewModel : ViewModel() {
     private val _studyData = mutableStateOf(StudyInfo())
     val studyData: State<StudyInfo> = _studyData
 
+    // ====================== Lab5 新增 ======================
+    private lateinit var repository: StudyRepository
+    val recordList = mutableStateListOf<StudyRecord>()
+
+    // 初始化数据库仓库
+    fun initRepository(context: android.content.Context) {
+        val db = StudyDatabase.getInstance(context)
+        repository = StudyRepository(db.studyRecordDao())
+        // 监听数据库数据变化（在 viewModelScope 中收集，不阻塞主线程）
+        viewModelScope.launch {
+            repository.allRecords.collect {
+                recordList.clear()
+                recordList.addAll(it)
+            }
+        }
+    }
+
+    // 保存数据到Room数据库
+    fun saveRecordToDatabase(task: String, time: String) {
+        viewModelScope.launch {
+            val record = StudyRecord(task = task, studyTime = time)
+            repository.insertRecord(record)
+        }
+    }
+    // ====================== Lab5 新增结束 ======================
+
+    // 原有方法完全不动
     fun setTask(task: String) {
         _studyData.value = _studyData.value.copy(task = task)
     }
@@ -68,7 +164,7 @@ class StudyViewModel : ViewModel() {
     }
 }
 
-// ====================== 【新增】导航路由 ======================
+// ====================== 导航路由 不动 ======================
 object Route {
     const val Main = "main"
     const val Record = "record"
@@ -83,6 +179,11 @@ class MainActivity : ComponentActivity() {
             Sdg4Theme {
                 val navController = rememberNavController()
                 val vm: StudyViewModel = viewModel()
+
+                // ====================== Lab5 新增：初始化ViewModel数据库 ======================
+                LaunchedEffect(Unit) {
+                    vm.initRepository(this@MainActivity)
+                }
 
                 NavHost(
                     navController = navController,
@@ -103,7 +204,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-// ====================== 你原来的 MainScreen（完全没动） ======================
+// ====================== 原有 MainScreen 完全不动 ======================
 @Composable
 fun MainScreen(navController: NavController, vm: StudyViewModel) {
     var userInput by remember { mutableStateOf("") }
@@ -116,7 +217,6 @@ fun MainScreen(navController: NavController, vm: StudyViewModel) {
             .padding(20.dp),
         horizontalAlignment = Alignment.Start
     ) {
-        // 标题
         Text(
             text = "SDG4 Quality Education",
             fontSize = 30.sp,
@@ -126,7 +226,6 @@ fun MainScreen(navController: NavController, vm: StudyViewModel) {
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // 子标题
         Text(
             text = "A208142: Lin Bohan",
             fontSize = 16.sp,
@@ -135,7 +234,6 @@ fun MainScreen(navController: NavController, vm: StudyViewModel) {
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // 输入框
         TextField(
             value = userInput,
             onValueChange = { userInput = it },
@@ -150,7 +248,6 @@ fun MainScreen(navController: NavController, vm: StudyViewModel) {
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // 按钮
         Button(
             onClick = {
                 if (userInput.isNotBlank()) {
@@ -166,7 +263,6 @@ fun MainScreen(navController: NavController, vm: StudyViewModel) {
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        // 显示记录
         if (studyRecord.isNotEmpty()) {
             Text(
                 text = studyRecord,
@@ -177,7 +273,6 @@ fun MainScreen(navController: NavController, vm: StudyViewModel) {
             Spacer(modifier = Modifier.height(20.dp))
         }
 
-        // ====================== 【新增】导航按钮 ======================
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly
@@ -192,7 +287,6 @@ fun MainScreen(navController: NavController, vm: StudyViewModel) {
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        // ====================== Lab3 Card + 展开动画 ======================
         CardItem(title = "Study Time ⏱️", desc = "Track your daily learning duration")
         Spacer(modifier = Modifier.height(12.dp))
         CardItem(title = "Assignments 📝", desc = "Manage homework and submission")
@@ -203,7 +297,7 @@ fun MainScreen(navController: NavController, vm: StudyViewModel) {
     }
 }
 
-// ====================== 【新增】Record 屏幕 ======================
+// ====================== 增强 RecordScreen：显示数据库数据 ======================
 @Composable
 fun RecordScreen(navController: NavController, vm: StudyViewModel) {
     Column(
@@ -233,6 +327,30 @@ fun RecordScreen(navController: NavController, vm: StudyViewModel) {
             }
         }
 
+        Spacer(Modifier.height(20.dp))
+
+        // ====================== Lab5 新增：显示所有数据库记录 ======================
+        Text("Saved Records", fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+
+        if (vm.recordList.isEmpty()) {
+            Text("No records yet")
+        } else {
+            vm.recordList.forEach { record ->
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9))
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("Task: ${record.task}")
+                        Text("Time: ${record.studyTime}")
+                    }
+                }
+            }
+        }
+
         Spacer(Modifier.height(30.dp))
         Button(onClick = { navController.popBackStack() }) {
             Text("Back")
@@ -240,7 +358,7 @@ fun RecordScreen(navController: NavController, vm: StudyViewModel) {
     }
 }
 
-// ====================== 【新增】Detail 屏幕 ======================
+// ====================== 增强 DetailScreen：保存到数据库 ======================
 @Composable
 fun DetailScreen(navController: NavController, vm: StudyViewModel) {
     var timeInput by remember { mutableStateOf("") }
@@ -269,8 +387,13 @@ fun DetailScreen(navController: NavController, vm: StudyViewModel) {
 
         Spacer(Modifier.height(16.dp))
 
-        Button(onClick = { vm.setTime(timeInput) }) {
-            Text("Save Time")
+        // ====================== Lab5 新增：保存到数据库 ======================
+        Button(onClick = {
+            vm.setTime(timeInput)
+            vm.saveRecordToDatabase(vm.studyData.value.task, timeInput)
+            timeInput = ""
+        }) {
+            Text("Save Time & Record")
         }
 
         Spacer(Modifier.height(20.dp))
@@ -295,7 +418,7 @@ fun DetailScreen(navController: NavController, vm: StudyViewModel) {
     }
 }
 
-// ====================== 你原来的 CardItem（完全没动） ======================
+// ====================== 原有 CardItem 完全不动 ======================
 @Composable
 fun CardItem(title: String, desc: String) {
     var expanded by remember { mutableStateOf(false) }

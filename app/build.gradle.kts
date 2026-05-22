@@ -1,7 +1,10 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    id("org.jetbrains.kotlin.android")
+    id("com.google.devtools.ksp") version "2.2.10-2.0.2"
 }
+
 android {
     namespace = "com.example.sdg4_education"
     compileSdk = 34
@@ -24,15 +27,14 @@ android {
         compose = true
     }
 
-
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
 
-    kotlin {
-        jvmToolchain(11)
+    // 👇 核心修改：强制指定 Kotlin 的 JVM 编译目标为 11，和上面的 Java 保持完全一致！
+    kotlinOptions {
+        jvmTarget = "11"
     }
 }
 
@@ -51,4 +53,11 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.4")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // ====================== Room 数据库相关依赖 ======================
+    // 用 KSP 代替 kapt：kapt 处理器无法读取 Kotlin 2.2 的 metadata，会编译失败
+    val room_version = "2.7.0"
+    implementation("androidx.room:room-runtime:$room_version")
+    implementation("androidx.room:room-ktx:$room_version")
+    ksp("androidx.room:room-compiler:$room_version")
 }
